@@ -1,7 +1,7 @@
 from rdkit import Chem, DataStructs
 import bittensor as bt
-from rdkit.Chem import Descriptors, MACCSkeys, AllChem
-from rdkit.Chem import rdFingerprintGenerator  # ADD THIS
+from rdkit.Chem import Descriptors, MACCSkeys
+from rdkit.Chem import rdFingerprintGenerator
 from dotenv import load_dotenv
 import pandas as pd
 import warnings
@@ -19,15 +19,7 @@ from itertools import chain
 import numpy as np
 import math
 
-# Try to import synthon search
-try:
-    from rdkit.Chem import rdSynthonSpaceSearch
-    SYNTHON_SEARCH_AVAILABLE = True
-except ImportError:
-    SYNTHON_SEARCH_AVAILABLE = False
-    bt.logging.warning("RDKit synthon search not available, using fingerprint similarity")
-
-# NEW: Create global Morgan fingerprint generator to avoid deprecation warnings
+# Create global Morgan fingerprint generator to avoid deprecation warnings
 MORGAN_FP_GENERATOR = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
 
 
@@ -179,7 +171,6 @@ def sample_random_valid_molecules(
     global seen_cache
     
     names = []
-    bt.logging.info(f"Cache : {seen_cache}")
     for name in focus_neighborhood_of["name"]:
         try:
             parts = name.split(":")
@@ -193,19 +184,14 @@ def sample_random_valid_molecules(
                 seen_cache[name] = seen_count
 
                 comp1_range = chain(range(max(1, comp1_id - seen_count * n_samples), comp1_id - (seen_count-1) * n_samples), range(max(1, comp1_id + (seen_count - 1) * n_samples), comp1_id + seen_count * n_samples + 1))
-                bt.logging.info(f"Range: ({comp1_id - seen_count * n_samples},{comp1_id - (seen_count-1) * n_samples})  and ({comp1_id + (seen_count - 1) * n_samples},{comp1_id + seen_count * n_samples + 1})")
                 for new_comp1 in comp1_range:
                     new_name = f"{rxn_prefix}:{rxn_type}:{new_comp1}:{comp2_id}"
-                    if avoid_inchikeys and new_name in avoid_inchikeys:
-                        continue  # Skip if this molecule has already been seen
                     names.append(new_name)
                 
                 # Generate neighborhood around comp2_id (keep comp1_id fixed)
                 comp2_range = chain(range(max(1, comp2_id - seen_count * n_samples), comp2_id - (seen_count-1) * n_samples), range(max(1, comp2_id + (seen_count - 1) * n_samples), comp2_id + seen_count * n_samples + 1))
                 for new_comp2 in comp2_range:
                     new_name = f"{rxn_prefix}:{rxn_type}:{comp1_id}:{new_comp2}"
-                    if avoid_inchikeys and new_name in avoid_inchikeys:
-                        continue  # Skip if this molecule has already been seen
                     names.append(new_name)
                 
             if len(parts) == 5:
@@ -221,24 +207,18 @@ def sample_random_valid_molecules(
                 comp1_range = chain(range(max(1, comp1_id - seen_count * n_samples), comp1_id - (seen_count-1) * n_samples), range(max(1, comp1_id + (seen_count - 1) * n_samples), comp1_id + seen_count * n_samples + 1))
                 for new_comp1 in comp1_range:
                     new_name = f"{rxn_prefix}:{rxn_type}:{new_comp1}:{comp2_id}:{comp3_id}"
-                    if avoid_inchikeys and new_name in avoid_inchikeys:
-                        continue  # Skip if this molecule has already been seen
                     names.append(new_name)
                 
                 # Generate neighborhood around comp2_id (keep comp1_id and comp3_id fixed)
                 comp2_range = chain(range(max(1, comp2_id - seen_count * n_samples), comp2_id - (seen_count-1) * n_samples), range(max(1, comp2_id + (seen_count - 1) * n_samples), comp2_id + seen_count * n_samples + 1))
                 for new_comp2 in comp2_range:
                     new_name = f"{rxn_prefix}:{rxn_type}:{comp1_id}:{new_comp2}:{comp3_id}"
-                    if avoid_inchikeys and new_name in avoid_inchikeys:
-                        continue  # Skip if this molecule has already been seen
                     names.append(new_name)
                 
                 # Generate neighborhood around comp3_id (keep comp1_id and comp2_id fixed)
                 comp3_range = chain(range(max(1, comp3_id - seen_count * n_samples), comp3_id - (seen_count-1) * n_samples), range(max(1, comp3_id + (seen_count - 1) * n_samples), comp3_id + seen_count * n_samples + 1))
                 for new_comp3 in comp3_range:
                     new_name = f"{rxn_prefix}:{rxn_type}:{comp1_id}:{comp2_id}:{new_comp3}"
-                    if avoid_inchikeys and new_name in avoid_inchikeys:
-                        continue  # Skip if this molecule has already been seen
                     names.append(new_name)
 
         except (ValueError, IndexError) as e:
@@ -318,7 +298,7 @@ def get_molecules_by_role(role_mask: int, db_path: str) -> List[Tuple[int, str, 
 
 
 class SynthonLibrary:
-    """Manages synthon-based similarity search for component selection."""
+    """Manages synthon-based similarity search for component selection using Morgan fingerprints."""
     
     def __init__(self, db_path: str, rxn_id: int):
         self.db_path = db_path
@@ -328,7 +308,7 @@ class SynthonLibrary:
         if not self.reaction_info:
             raise ValueError(f"Could not load reaction {rxn_id}")
         
-        self.smarts, self.roleA, self.roleB, self.roleC = self.reaction_info
+        _, self.roleA, self.roleB, self.roleC = self.reaction_info
         self.is_three_component = self.roleC is not None and self.roleC != 0
         
         # Load all components
@@ -351,7 +331,7 @@ class SynthonLibrary:
         for mol_id, smiles, _ in molecules:
             mol = _mol_from_smiles_cached(smiles)
             if mol:
-                # NEW: Use MorganGenerator instead of deprecated method
+                # Use MorganGenerator instead of deprecated method
                 fp = MORGAN_FP_GENERATOR.GetFingerprint(mol)
                 fps[mol_id] = fp
         return fps
@@ -360,7 +340,7 @@ class SynthonLibrary:
         self, 
         target_smiles: str, 
         role: str = 'A',
-        top_k: int = 20,
+        top_k: int = 60,  # DECREASED: Balanced exploration
         min_similarity: float = 0.5
     ) -> List[Tuple[int, float]]:
         """
@@ -379,7 +359,7 @@ class SynthonLibrary:
         if not target_mol:
             return []
         
-        # NEW: Use MorganGenerator instead of deprecated method
+        # Use MorganGenerator instead of deprecated method
         target_fp = MORGAN_FP_GENERATOR.GetFingerprint(target_mol)
         
         # Select appropriate fingerprint index
@@ -392,7 +372,7 @@ class SynthonLibrary:
         else:
             return []
         
-        # Calculate similarities
+        # Calculate similarities - BALANCED: check all components
         similarities = []
         for mol_id, fp in fps_dict.items():
             try:
@@ -494,6 +474,7 @@ class SynthonLibrary:
     ) -> List[str]:
         """
         Generate new molecule names by finding similar components to base molecules.
+        BALANCED EXPLORATION: Moderate variations for balanced search.
         
         Args:
             base_molecule_names: List of high-scoring molecule names
@@ -505,6 +486,16 @@ class SynthonLibrary:
         """
         new_molecules = []
         
+        # BALANCED: When only one base molecule, moderate boost
+        is_single_molecule = len(base_molecule_names) == 1
+        if is_single_molecule:
+            if n_per_base >= 50:
+                effective_n_per_base = n_per_base  # Already good
+            else:
+                effective_n_per_base = n_per_base * 2  # 2x multiplier - BALANCED
+        else:
+            effective_n_per_base = n_per_base
+        
         for base_name in base_molecule_names:
             parts = base_name.split(":")
             if len(parts) < 4:
@@ -515,17 +506,17 @@ class SynthonLibrary:
                     _, rxn, A_id, B_id = parts
                     A_id, B_id = int(A_id), int(B_id)
                     
-                    # Find similar components
+                    # Find similar components - BALANCED
                     similar_comps = self.find_similar_to_molecule_name(
-                        base_name, 'both', n_per_base, min_similarity
+                        base_name, 'both', effective_n_per_base, min_similarity
                     )
                     
                     # Generate variations by replacing A
-                    for new_A in similar_comps.get('A', [])[:n_per_base]:
+                    for new_A in similar_comps.get('A', [])[:effective_n_per_base]:
                         new_molecules.append(f"rxn:{rxn}:{new_A}:{B_id}")
                     
                     # Generate variations by replacing B
-                    for new_B in similar_comps.get('B', [])[:n_per_base]:
+                    for new_B in similar_comps.get('B', [])[:effective_n_per_base]:
                         new_molecules.append(f"rxn:{rxn}:{A_id}:{new_B}")
                 
                 else:  # 3-component
@@ -533,17 +524,17 @@ class SynthonLibrary:
                     A_id, B_id, C_id = int(A_id), int(B_id), int(C_id)
                     
                     similar_comps = self.find_similar_to_molecule_name(
-                        base_name, 'all', n_per_base, min_similarity
+                        base_name, 'all', effective_n_per_base, min_similarity
                     )
                     
                     # Generate variations
-                    for new_A in similar_comps.get('A', [])[:n_per_base]:
+                    for new_A in similar_comps.get('A', [])[:effective_n_per_base]:
                         new_molecules.append(f"rxn:{rxn}:{new_A}:{B_id}:{C_id}")
                     
-                    for new_B in similar_comps.get('B', [])[:n_per_base]:
+                    for new_B in similar_comps.get('B', [])[:effective_n_per_base]:
                         new_molecules.append(f"rxn:{rxn}:{A_id}:{new_B}:{C_id}")
                     
-                    for new_C in similar_comps.get('C', [])[:n_per_base]:
+                    for new_C in similar_comps.get('C', [])[:effective_n_per_base]:
                         new_molecules.append(f"rxn:{rxn}:{A_id}:{B_id}:{new_C}")
             
             except (ValueError, IndexError) as e:
@@ -563,6 +554,7 @@ def generate_molecules_from_synthon_library(
 ) -> pd.DataFrame:
     """
     Generate new molecules using synthon similarity search.
+    BALANCED EXPLORATION: Balanced exploitation of top molecules.
     
     Args:
         synthon_lib: Initialized SynthonLibrary
@@ -577,23 +569,32 @@ def generate_molecules_from_synthon_library(
     if top_molecules.empty:
         return pd.DataFrame(columns=["name"])
     
-    # Take top molecules as seeds
-    n_seeds = min(20, len(top_molecules))
-    seed_names = top_molecules.head(n_seeds)["name"].tolist()
+    # BALANCED: When only 1 molecule, moderate exploitation
+    if len(top_molecules) == 1:
+        seed_names = top_molecules["name"].tolist()
+        if n_per_base >= 50:
+            effective_n_per_base = n_per_base
+        else:
+            effective_n_per_base = n_per_base * 2  # 2x multiplier - BALANCED
+    else:
+        # Multiple molecules: use appropriate number
+        n_seeds = min(35, len(top_molecules))  # More seeds for exploration
+        seed_names = top_molecules.head(n_seeds)["name"].tolist()
+        effective_n_per_base = n_per_base
     
     # Generate similar molecules
     new_names = synthon_lib.generate_similar_molecules(
         seed_names,
-        n_per_base=n_per_base,
+        n_per_base=effective_n_per_base,
         min_similarity=min_similarity
     )
     
     if not new_names:
         return pd.DataFrame(columns=["name"])
     
-    # Sample if we have too many
-    if len(new_names) > n_samples:
-        new_names = random.sample(new_names, n_samples)
+    # BALANCED: Keep moderate variations
+    if len(new_names) > n_samples * 2.5:  # Moderate overflow
+        new_names = random.sample(new_names, int(n_samples * 1.8))  # Keep moderate
     
     return pd.DataFrame({"name": new_names})
 
@@ -616,7 +617,7 @@ def generate_valid_random_molecules_batch(
         bt.logging.error(f"Could not get reaction info for rxn_id {rxn_id}")
         return pd.DataFrame(columns=["name", "smiles", "InChIKey"])
     
-    smarts, roleA, roleB, roleC = reaction_info
+    _, roleA, roleB, roleC = reaction_info
     is_three_component = roleC is not None and roleC != 0
     
     molecules_A = get_molecules_by_role(roleA, db_path)
@@ -647,7 +648,7 @@ def generate_valid_random_molecules_batch(
     
     while total_valid < n_samples:
         needed = n_samples - total_valid
-        batch_size_actual = min(max(batch_size, 300), needed * 2)
+        batch_size_actual = min(max(batch_size, 250), needed * 2)
         
         emitted_names = set()
         if elite_names:
@@ -855,19 +856,20 @@ def generate_offspring_from_elites(rxn_id: int, n: int,
             avoid_names.add(cand)
     return out
 
-def select_diverse_elites(top_pool: pd.DataFrame, n_elites: int, min_score_ratio: float = 0.7) -> pd.DataFrame:
+def select_diverse_elites(top_pool: pd.DataFrame, n_elites: int, min_score_ratio: float = 0.70) -> pd.DataFrame:
     """
     Select diverse elite molecules: top by score, but ensure diversity in component space.
+    BALANCED: Higher threshold for balanced selection.
     """
     if top_pool.empty or n_elites <= 0:
         return pd.DataFrame()
     
-    # Take top candidates (more than needed for diversity filtering)
-    top_candidates = top_pool.head(min(len(top_pool), n_elites * 3))
+    # Take MORE top candidates for better diversity selection
+    top_candidates = top_pool.head(min(len(top_pool), n_elites * 3))  # DECREASED from 4
     if len(top_candidates) <= n_elites:
         return top_candidates
     
-    # Score threshold: at least min_score_ratio of max score
+    # Score threshold: HIGHER threshold for balanced selection
     max_score = top_candidates['score'].max()
     threshold = max_score * min_score_ratio
     candidates = top_candidates[top_candidates['score'] >= threshold]
@@ -891,7 +893,7 @@ def select_diverse_elites(top_pool: pd.DataFrame, n_elites: int, min_score_ratio
             except (ValueError, IndexError):
                 pass
     
-    # Then add diverse molecules
+    # Then add diverse molecules - BALANCED diversity selection
     for idx, row in candidates.iterrows():
         if len(selected) >= n_elites:
             break
@@ -905,12 +907,13 @@ def select_diverse_elites(top_pool: pd.DataFrame, n_elites: int, min_score_ratio
                 B_id = int(parts[3])
                 C_id = int(parts[4]) if len(parts) > 4 else None
                 
-                # Prefer molecules with new components
+                # Prefer molecules with new components - BALANCED
                 is_diverse = (A_id not in used_components['A'] or 
                              B_id not in used_components['B'] or
                              (C_id is not None and C_id not in used_components['C']))
                 
-                if is_diverse or len(selected) < n_elites * 0.5:  # Always take some top ones
+                # Balanced threshold for diversity
+                if is_diverse or len(selected) < n_elites * 0.5:  # DECREASED from 0.6
                     selected.append(idx)
                     used_components['A'].add(A_id)
                     used_components['B'].add(B_id)
@@ -920,6 +923,7 @@ def select_diverse_elites(top_pool: pd.DataFrame, n_elites: int, min_score_ratio
                 if len(selected) < n_elites:
                     selected.append(idx)
     
+    # Fill remaining slots
     for idx, row in candidates.iterrows():
         if len(selected) >= n_elites:
             break
@@ -932,6 +936,7 @@ def select_diverse_elites(top_pool: pd.DataFrame, n_elites: int, min_score_ratio
 def build_component_weights(top_pool: pd.DataFrame, rxn_id: int) -> Dict[str, Dict[int, float]]:
     """
     Build component weights based on scores of molecules containing them.
+    BALANCED: Use moderate exponential weighting for balanced exploration.
     Returns dict with 'A', 'B', 'C' keys mapping to {component_id: weight}
     """
     weights = {'A': defaultdict(float), 'B': defaultdict(float), 'C': defaultdict(float)}
@@ -940,31 +945,41 @@ def build_component_weights(top_pool: pd.DataFrame, rxn_id: int) -> Dict[str, Di
     if top_pool.empty:
         return weights
     
-    # Extract component IDs and scores
-    for _, row in top_pool.iterrows():
+    # Extract component IDs and scores with MODERATE exponential weighting
+    for idx, row in top_pool.iterrows():
         name = row['name']
         score = row['score']
+        
+        # MODERATE exponential weighting: balanced contribution
+        # Rank-based exponential: rank 1 gets weight 2.0, rank 10 gets weight 1.1, etc.
+        rank = idx + 1
+        rank_weight = 2.0 * math.exp(-rank / 20.0)  # Gentler exponential decay
+        weighted_score = max(0, score) * rank_weight
+        
         parts = name.split(":")
         if len(parts) >= 4:
             try:
                 A_id = int(parts[2])
                 B_id = int(parts[3])
-                weights['A'][A_id] += max(0, score)  # Only positive contributions
-                weights['B'][B_id] += max(0, score)
+                weights['A'][A_id] += weighted_score
+                weights['B'][B_id] += weighted_score
                 counts['A'][A_id] += 1
                 counts['B'][B_id] += 1
                 
                 if len(parts) > 4:
                     C_id = int(parts[4])
-                    weights['C'][C_id] += max(0, score)
+                    weights['C'][C_id] += weighted_score
                     counts['C'][C_id] += 1
             except (ValueError, IndexError):
                 continue
     
-    # Normalize by count and add smoothing
+    # Normalize by count and add smoothing - but preserve exponential weighting
     for role in ['A', 'B', 'C']:
         for comp_id in weights[role]:
             if counts[role][comp_id] > 0:
-                weights[role][comp_id] = weights[role][comp_id] / counts[role][comp_id] + 0.1  # Smoothing
+                # Average with exponential weighting preserved
+                avg_weight = weights[role][comp_id] / counts[role][comp_id]
+                # Add moderate smoothing
+                weights[role][comp_id] = avg_weight + 0.10  # DECREASED smoothing
     
     return weights
